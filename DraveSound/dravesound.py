@@ -34,7 +34,7 @@ MEDIA_DIR = os.path.join(APP_DIR, "media")
 BIN_DIR = os.path.join(APP_DIR, "bin")
 CONFIG_PATH = os.path.join(APP_DIR, "dravesound_config.json")
 
-APP_VERSION = "0.33.2"
+APP_VERSION = "0.36.0"
 APP_NAME = "DraveSound"
 AUTHOR_NAME = "Dravenlock"
 WEBSITE_URL = "https://dravenlock.nl/"
@@ -166,13 +166,20 @@ TRANSLATIONS = {
         "🔄 Updates": "🔄 Updates", "ⓘ Info": "ⓘ Info", "⤓ Exporteren…": "⤓ Export…",
         "Project": "Project", "Loop-bibliotheek": "Loop library", "Spoor": "Track",
         "Nieuw": "New", "Openen…": "Open…", "Opslaan…": "Save…", "Instellingen…": "Settings…",
-        "📂 Map met loops laden…": "📂 Load loop folder…", "Uit lijst verwijderen": "Remove from list",
+        "📂 Map met loops laden…": "📂 Load loop folder…",
+        "📌 Vaste mappen…": "📌 Pinned folders…", "Je vastgepinde soundpool-mappen. Eén klik = laden.": "Your pinned soundpool folders. One click = load.",
+        "(nog geen vaste mappen)": "(no pinned folders yet)", "📌 Huidige map vastpinnen": "📌 Pin current folder",
+        "⭐ Huidige map als startmap": "⭐ Current folder as start folder", "Geen startmap meer": "No start folder",
+        "Map vastgepind.": "Folder pinned.", "Startmap ingesteld.": "Start folder set.", "Geen startmap meer.": "Start folder cleared.",
+        "Opgeslagen:": "Saved:", "Uit lijst verwijderen": "Remove from list",
         "+ Spoor": "+ Track", "Tempo (BPM)": "Tempo (BPM)", "Raster (magnetisch)": "Grid (magnetic)",
         "▶ Afspelen": "▶ Play", "⏸ Pauze": "⏸ Pause", "⏹ Stop": "⏹ Stop",
         "🗑 Verwijder": "🗑 Delete", "Geselecteerde clip": "Selected clip", "— geen clip —": "— no clip —",
         "✂ Knippen": "✂ Cut", "⧉ Kopiëren": "⧉ Copy", "📋 Plakken": "📋 Paste",
         "Lengte (tellen) — 0 = automatisch": "Length (beats) — 0 = automatic",
         "Effect (op deze clip)": "Effect (on this clip)", "Fade in": "Fade in", "Fade uit": "Fade out",
+        "Fade-lengte (tellen) — 0 = kort": "Fade length (beats) — 0 = short",
+        "Hoe lang de fade duurt. Bijv. 16 tellen = rustig overvloeien.": "How long the fade lasts. E.g. 16 beats = a smooth crossfade.",
         "Kies een effect:": "Choose an effect:", "Sterkte (minder ↔ meer):": "Strength (less ↔ more):",
         "▶ Beluister": "▶ Preview", "🎛 Effect…": "🎛 Effect…", "🎛 Effecten…": "🎛 Effects…",
         "📋 Plak hier": "📋 Paste here", "Effecten": "Effects", "Toepassen": "Apply", "Annuleren": "Cancel",
@@ -366,12 +373,27 @@ def _ola_stretch(x, factor):
 _STRETCH_CACHE = {}
 
 
+def loop_bpm(path):
+    """Tempo van een loop. Staat er "(89 BPM)" in de naam (zoals bij samples van DraveSplitser), dan dat;
+    anders het standaardtempo van 120."""
+    import re
+    m = re.search(r"\((\d+(?:[.,]\d+)?)\s*BPM\)", os.path.basename(path), re.IGNORECASE)
+    if m:
+        try:
+            v = float(m.group(1).replace(",", "."))
+            if 30.0 <= v <= 300.0:
+                return v
+        except ValueError:
+            pass
+    return REFERENCE_BPM
+
+
 def stretched_audio(path, bpm):
-    """Loop op het project-tempo (toonhoogte blijft gelijk). bpm==REFERENCE_BPM = ongewijzigd."""
+    """Loop op het project-tempo (toonhoogte blijft gelijk). Loop-tempo == project-tempo = ongewijzigd."""
     a = cached_audio(path)
     if a is None or a.shape[0] == 0:
         return a
-    factor = REFERENCE_BPM / float(bpm) if bpm else 1.0
+    factor = loop_bpm(path) / float(bpm) if bpm else 1.0
     if abs(factor - 1.0) < 1e-3:
         return a
     try:
@@ -618,13 +640,14 @@ def apply_effect(buf, effect, bpm=120.0, amount=0.6):
     return buf
 
 
-def apply_fades(a, fade_in, fade_out):
-    """Lineaire fade in/uit op een stereo-buffer (per clip)."""
+def apply_fades(a, fade_in, fade_out, fade_sec=None):
+    """Lineaire fade in/uit op een stereo-buffer (per clip).
+    0.34 (Claudio, 04-12): fade_sec = eigen lengte in seconden (overvloeien); None/0 = kort (0,6 s)."""
     if a is None or a.size == 0 or not HAVE_NUMPY or (not fade_in and not fade_out):
         return a
     a = a.copy()
     n = a.shape[0]
-    flen = min(int(0.6 * SAMPLE_RATE), n // 2)
+    flen = min(int((fade_sec if fade_sec and fade_sec > 0 else 0.6) * SAMPLE_RATE), n // 2)
     if flen < 2:
         return a
     if fade_in:
@@ -643,7 +666,7 @@ class Clip:
     span_beats=getal -> uitgerekt: de loop herhaalt zich om die lengte te vullen.
     """
     def __init__(self, path, start_beat=0.0, gain=1.0, name=None, span_beats=None,
-                 effect="Geen", fade_in=False, fade_out=False, effect_amount=0.6):
+                 effect="Geen", fade_in=False, fade_out=False, effect_amount=0.6, fade_beats=0.0):
         self.path = path
         self.start_beat = float(start_beat)
         self.gain = float(gain)
@@ -653,6 +676,10 @@ class Clip:
         self.fade_in = bool(fade_in)
         self.fade_out = bool(fade_out)
         self.effect_amount = float(effect_amount)
+        self.fade_beats = float(fade_beats or 0.0)     # 0.34: fade-lengte in tellen (0 = kort)
+
+    def fade_seconds(self, bpm):
+        return self.fade_beats * 60.0 / float(bpm) if self.fade_beats > 0 else None
 
     def seconds(self):
         return audio_seconds(self.path)
@@ -660,7 +687,7 @@ class Clip:
     def natural_length_beats(self, bpm=None):
         # lengte in beats op het REFERENTIE-tempo: blijft gelijk ongeacht het project-BPM,
         # want de loop wordt bij het mixen naar het project-tempo gerekt.
-        return self.seconds() * REFERENCE_BPM / 60.0
+        return self.seconds() * loop_bpm(self.path) / 60.0     # 0.36: eigen tempo uit de naam
 
     def length_beats(self, bpm):
         if self.span_beats and self.span_beats > 0:
@@ -671,14 +698,14 @@ class Clip:
         return {"path": self.path, "start_beat": self.start_beat,
                 "gain": self.gain, "name": self.name, "span_beats": self.span_beats,
                 "effect": self.effect, "fade_in": self.fade_in, "fade_out": self.fade_out,
-                "effect_amount": self.effect_amount}
+                "effect_amount": self.effect_amount, "fade_beats": self.fade_beats}
 
     @classmethod
     def from_dict(cls, d):
         return cls(d["path"], d.get("start_beat", 0.0), d.get("gain", 1.0),
                    d.get("name"), d.get("span_beats"), d.get("effect", "Geen"),
                    d.get("fade_in", False), d.get("fade_out", False),
-                   d.get("effect_amount", 0.6))
+                   d.get("effect_amount", 0.6), d.get("fade_beats", 0.0))
 
 
 class Track:
@@ -708,7 +735,8 @@ class Project:
         self.bpm = 120.0
         self.beats_per_bar = 4
         self.master_gain = 1.0
-        self.tracks = [Track("Spoor 1"), Track("Spoor 2"), Track("Spoor 3")]
+        self.tracks = [Track(f"Spoor {i}") for i in range(1, 9)]   # 0.34: 8 sporen voor volle muziek
+        self.loop_folder = None        # 0.35: de loop-map van dit project (wordt mee bewaard)
 
     def end_beat(self):
         end = 0.0
@@ -720,6 +748,7 @@ class Project:
     def to_dict(self):
         return {"app": APP_NAME, "version": APP_VERSION, "bpm": self.bpm,
                 "beats_per_bar": self.beats_per_bar, "master_gain": self.master_gain,
+                "loop_folder": self.loop_folder,
                 "tracks": [tr.to_dict() for tr in self.tracks]}
 
     @classmethod
@@ -730,6 +759,7 @@ class Project:
         p.master_gain = float(d.get("master_gain", 1.0))
         tr = [Track.from_dict(x) for x in d.get("tracks", [])]
         p.tracks = tr or [Track("Spoor 1")]
+        p.loop_folder = d.get("loop_folder") or None
         return p
 
     # ---- mixdown ---------------------------------------------------------- #
@@ -774,7 +804,7 @@ class Project:
                         a = np.tile(a, (reps, 1))
                     a = a[:need]
                 # eerst fades op het fragment, daarna het effect (zodat de staart uitklinkt)
-                a = apply_fades(a, c.fade_in, c.fade_out)
+                a = apply_fades(a, c.fade_in, c.fade_out, c.fade_seconds(self.bpm))
                 a = apply_effect(a, c.effect, self.bpm, c.effect_amount)
                 dst = int(round((c.start_beat - start_beat) * spb * SAMPLE_RATE))
                 if dst < 0:                         # clip begon vóór de startpositie
@@ -854,9 +884,9 @@ from PyQt5.QtWidgets import (
     QLabel, QPushButton, QSpinBox, QDoubleSpinBox, QComboBox, QTreeWidget,
     QTreeWidgetItem, QScrollArea, QDialog, QFileDialog, QMessageBox,
     QLineEdit, QPlainTextEdit, QCheckBox, QSlider, QMenu, QInputDialog, QListWidget,
-    QProgressDialog, QRadioButton, QButtonGroup, QSplashScreen,
+    QProgressDialog, QRadioButton, QButtonGroup, QSplashScreen, QShortcut,
 )
-from PyQt5.QtGui import QPainter, QColor, QPen, QPixmap, QIcon, QFont, QDrag
+from PyQt5.QtGui import QPainter, QColor, QPen, QPixmap, QIcon, QFont, QDrag, QKeySequence
 from PyQt5.QtCore import Qt, QTimer, QThread, pyqtSignal, QUrl, QRectF, QMimeData
 
 try:
@@ -1942,11 +1972,21 @@ class DraveSound(QMainWindow):
         self._clipboard = None
         self.blocks = load_blocks()
         self.recent = load_config().get("recent", [])
+        self.project_path = None       # 0.35: bestand van het open project (voor Ctrl+S)
+        self.cur_loop_folder = None
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.resize(1280, 760)
         self._build()
         self.play_timer = QTimer(self); self.play_timer.timeout.connect(self._tick)
         self._update_intro(); self._update_time(); self._refresh_track_panel()
+        QShortcut(QKeySequence("Ctrl+S"), self, activated=self.quick_save)     # 0.35: snel opslaan
+        start = load_config().get("start_folder")                              # 0.35: vastgepinde startmap
+        if start and os.path.isdir(start):
+            QTimer.singleShot(200, lambda: self.load_loop_folder(start))
+
+    def _set_title(self):
+        naam = f"  —  {os.path.basename(self.project_path)}" if self.project_path else ""
+        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}{naam}")
 
     # ---- UI ---- #
     def _build(self):
@@ -2000,8 +2040,11 @@ class DraveSound(QMainWindow):
         self.recent_btn = QPushButton(t("🕘 Recent…")); self.recent_btn.clicked.connect(self._recent_menu)
         lay.addWidget(self.recent_btn)
         lay.addWidget(section("Loop-bibliotheek"))
-        lb = QPushButton(t("📂 Map met loops laden…")); lb.clicked.connect(self.load_loop_folder)
+        lb = QPushButton(t("📂 Map met loops laden…")); lb.clicked.connect(lambda: self.load_loop_folder())
         lay.addWidget(lb)
+        self.pin_btn = QPushButton(t("📌 Vaste mappen…")); self.pin_btn.clicked.connect(self._pinned_menu)
+        self.pin_btn.setToolTip(t("Je vastgepinde soundpool-mappen. Eén klik = laden."))
+        lay.addWidget(self.pin_btn)
         self.loops = LoopTree()
         self.loops.itemDoubleClicked.connect(self._add_loop_to_track)
         self.loops.itemClicked.connect(self._preview_loop)
@@ -2119,6 +2162,10 @@ class DraveSound(QMainWindow):
         self.fadein_chk = QCheckBox(t("Fade in")); self.fadein_chk.toggled.connect(self._edit_fade_in)
         self.fadeout_chk = QCheckBox(t("Fade uit")); self.fadeout_chk.toggled.connect(self._edit_fade_out)
         frow.addWidget(self.fadein_chk); frow.addWidget(self.fadeout_chk); lay.addLayout(frow)
+        lay.addWidget(QLabel(t("Fade-lengte (tellen) — 0 = kort")))
+        self.fade_spin = QDoubleSpinBox(); self.fade_spin.setRange(0, 999); self.fade_spin.setSingleStep(1)
+        self.fade_spin.setToolTip(t("Hoe lang de fade duurt. Bijv. 16 tellen = rustig overvloeien."))
+        self.fade_spin.valueChanged.connect(self._edit_fade_len); lay.addWidget(self.fade_spin)
 
         lay.addSpacing(8)
         lay.addWidget(section("Spoor (mixer)"))
@@ -2227,10 +2274,19 @@ class DraveSound(QMainWindow):
         self.project.tracks.append(Track(f"Spoor {len(self.project.tracks) + 1}"))
         self._refresh_tracks(); self.arrange.set_project(self.project); self._refresh_track_panel()
 
-    def load_loop_folder(self):
-        d = QFileDialog.getExistingDirectory(self, t("📂 Map met loops laden…"), MEDIA_DIR)
+    def load_loop_folder(self, d=None):
         if not d:
+            cfg = load_config()
+            begin = self.cur_loop_folder or cfg.get("last_loop_folder") or cfg.get("start_folder") or MEDIA_DIR
+            if not os.path.isdir(begin):
+                begin = MEDIA_DIR
+            d = QFileDialog.getExistingDirectory(self, t("📂 Map met loops laden…"), begin)
+        if not d or not os.path.isdir(d):
             return
+        d = os.path.normpath(d)
+        self.cur_loop_folder = d                    # 0.35: onthouden
+        self.project.loop_folder = d
+        cfg = load_config(); cfg["last_loop_folder"] = d; save_config(cfg)
         self.loops.clear()
         self._loop_count = 0
 
@@ -2341,6 +2397,7 @@ class DraveSound(QMainWindow):
         self._refresh_clip_fx(clip)
         self.fadein_chk.blockSignals(True); self.fadein_chk.setChecked(clip.fade_in); self.fadein_chk.blockSignals(False)
         self.fadeout_chk.blockSignals(True); self.fadeout_chk.setChecked(clip.fade_out); self.fadeout_chk.blockSignals(False)
+        self.fade_spin.blockSignals(True); self.fade_spin.setValue(getattr(clip, "fade_beats", 0.0)); self.fade_spin.blockSignals(False)
 
     def _on_change(self):
         self._update_intro(); self._update_time()
@@ -2352,6 +2409,10 @@ class DraveSound(QMainWindow):
     def _edit_gain(self, v):
         if self.arrange.sel:
             self.arrange.sel[1].gain = float(v) / 100.0
+
+    def _edit_fade_len(self, v):
+        if self.arrange.sel:
+            self.arrange.sel[1].fade_beats = float(v or 0.0)
 
     def _edit_span(self, v):
         if self.arrange.sel:
@@ -2593,7 +2654,7 @@ class DraveSound(QMainWindow):
             if need > a.shape[0]:
                 a = np.tile(a, (int(math.ceil(need / a.shape[0])), 1))
             a = a[:need]
-        a = apply_fades(a, clip.fade_in, clip.fade_out)
+        a = apply_fades(a, clip.fade_in, clip.fade_out, clip.fade_seconds(self.project.bpm))
         a = apply_effect(a, clip.effect, self.project.bpm, clip.effect_amount)
         peak = float(np.max(np.abs(a))) if a.size else 0.0
         if peak > 1.0:
@@ -2785,6 +2846,8 @@ class DraveSound(QMainWindow):
     # ---- project ---- #
     def new_project(self):
         self.stop(); self.project = Project()
+        self.project_path = None; self._set_title()
+        self.project.loop_folder = self.cur_loop_folder
         self.bpm_spin.blockSignals(True); self.bpm_spin.setValue(int(self.project.bpm)); self.bpm_spin.blockSignals(False)
         self._sync_master()
         self._refresh_tracks(); self.arrange.set_project(self.project); self._update_intro(); self._update_time(); self._refresh_track_panel()
@@ -2807,6 +2870,12 @@ class DraveSound(QMainWindow):
         self._refresh_tracks(); self.arrange.set_project(self.project)
         self._update_intro(); self._update_time(); self._refresh_track_panel()
         self._add_recent(path)
+        self.project_path = path; self._set_title()
+        lf = self.project.loop_folder
+        if lf and os.path.isdir(lf):                    # 0.35: de loop-map van het project terug
+            self.load_loop_folder(lf)
+        elif self.cur_loop_folder:
+            self.project.loop_folder = self.cur_loop_folder
         self.statusBar().showMessage(f"Geopend: {os.path.basename(path)}")
 
     def _add_recent(self, path):
@@ -2833,21 +2902,90 @@ class DraveSound(QMainWindow):
         self.master_slider.blockSignals(False)
         self.master_lbl.setText(t("Master-volume") + f"  {int(self.project.master_gain * 100)}%")
 
+    # ---- 0.35: vaste (vastgepinde) mappen ---- #
+    def _pinned_menu(self):
+        cfg = load_config()
+        pins = [p for p in cfg.get("pinned_folders", []) if os.path.isdir(p)]
+        start = cfg.get("start_folder")
+        menu = QMenu(self)
+        if not pins:
+            menu.addAction(t("(nog geen vaste mappen)")).setEnabled(False)
+        for p in pins:
+            ster = "⭐ " if p == start else "📁 "
+            menu.addAction(ster + p, lambda _=False, pp=p: self.load_loop_folder(pp))
+        menu.addSeparator()
+        cur = self.cur_loop_folder
+        a = menu.addAction(t("📌 Huidige map vastpinnen"), self._pin_current)
+        a.setEnabled(bool(cur) and cur not in pins)
+        b = menu.addAction(t("⭐ Huidige map als startmap"), self._start_current)
+        b.setEnabled(bool(cur))
+        if start:
+            menu.addAction(t("Geen startmap meer"), self._clear_start)
+        if pins:
+            weg = menu.addMenu(t("Uit lijst verwijderen"))
+            for p in pins:
+                weg.addAction(p, lambda _=False, pp=p: self._unpin(pp))
+        menu.exec_(self.pin_btn.mapToGlobal(self.pin_btn.rect().bottomLeft()))
+
+    def _pin_current(self):
+        if not self.cur_loop_folder:
+            return
+        cfg = load_config(); pins = cfg.get("pinned_folders", [])
+        if self.cur_loop_folder not in pins:
+            pins.append(self.cur_loop_folder)
+        cfg["pinned_folders"] = pins
+        if not cfg.get("start_folder"):                 # de eerste vaste map wordt meteen de startmap
+            cfg["start_folder"] = self.cur_loop_folder
+        save_config(cfg)
+        self.statusBar().showMessage(t("Map vastgepind.") + " " + self.cur_loop_folder)
+
+    def _start_current(self):
+        if not self.cur_loop_folder:
+            return
+        cfg = load_config(); cfg["start_folder"] = self.cur_loop_folder
+        pins = cfg.get("pinned_folders", [])
+        if self.cur_loop_folder not in pins:
+            pins.append(self.cur_loop_folder); cfg["pinned_folders"] = pins
+        save_config(cfg)
+        self.statusBar().showMessage(t("Startmap ingesteld.") + " " + self.cur_loop_folder)
+
+    def _clear_start(self):
+        cfg = load_config(); cfg.pop("start_folder", None); save_config(cfg)
+        self.statusBar().showMessage(t("Geen startmap meer."))
+
+    def _unpin(self, p):
+        cfg = load_config()
+        cfg["pinned_folders"] = [x for x in cfg.get("pinned_folders", []) if x != p]
+        if cfg.get("start_folder") == p:
+            cfg.pop("start_folder", None)
+        save_config(cfg)
+
+    # ---- 0.35: snel opslaan (Ctrl+S) ---- #
+    def quick_save(self):
+        if not self.project_path:
+            return self.save_project()
+        self._write_project(self.project_path)
+
+    def _write_project(self, path):
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(self.project.to_dict(), fh, indent=2)
+            self.project_path = path; self._set_title()
+            self._add_recent(path)
+            self.statusBar().showMessage(t("Opgeslagen:") + " " + os.path.basename(path))
+        except Exception as e:
+            QMessageBox.warning(self, "Opslaan", str(e))
+
     def save_project(self):
+        begin = self.project_path or os.path.join(PROJECTS_DIR, "project" + PROJECT_EXT)
         path, _ = QFileDialog.getSaveFileName(self, t("Opslaan…"),
-                                              os.path.join(PROJECTS_DIR, "project" + PROJECT_EXT),
+                                              begin,
                                               f"{APP_NAME} (*{PROJECT_EXT})")
         if not path:
             return
         if not path.endswith(PROJECT_EXT):
             path += PROJECT_EXT
-        try:
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump(self.project.to_dict(), fh, indent=2)
-            self._add_recent(path)
-            self.statusBar().showMessage("Opgeslagen.")
-        except Exception as e:
-            QMessageBox.warning(self, "Opslaan", str(e))
+        self._write_project(path)
 
     def open_settings(self):
         dlg = SettingsDialog(self.project, self)

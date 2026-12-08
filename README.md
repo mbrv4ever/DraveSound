@@ -8,11 +8,11 @@ Een lichte, portable muziekmaker: zet loops op meerdere sporen en maak je eigen 
 
 [▶ Bekijk de uitlegvideo](https://dravenlock.nl/video/DraveSound.mp4) (ongeveer 2 minuten, Nederlands)
 
-*Categorie: Media en creatief · versie 0.33.2*
+*Categorie: Media en creatief · versie 0.36.0*
 
 ## ⬇️ Downloaden (Windows, geen Python nodig)
 
-### [👉 Download DraveSound 0.33.2](https://github.com/mbrv4ever/DraveSound/releases/latest)
+### [👉 Download DraveSound 0.36.0](https://github.com/mbrv4ever/DraveSound/releases/latest)
 
 1. Klik op de link en download het **.zip**-bestand.
 2. Pak het uit: rechtsklik → **Alles uitpakken...**
